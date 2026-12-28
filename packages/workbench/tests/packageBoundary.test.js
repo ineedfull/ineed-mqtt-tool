@@ -200,6 +200,11 @@ test('the Phase 02 deferred UI contract names remain executable in the workbench
   ];
 
   for (const name of expectedNames) {
-    assert.equal(source.includes(`test('${name}'`), true, name);
+    const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(
+      source,
+      new RegExp(`test\\(\\s*['"]${escapedName}['"]`),
+      name,
+    );
   }
 });

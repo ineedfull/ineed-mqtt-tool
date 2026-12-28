@@ -12,6 +12,7 @@ import {
   prepareScenario,
   scenarioExample,
   SCENARIO_LIMITS,
+  SCENARIO_MESSAGE_FORMATS,
 } from "@ineed-mqtt-tool/domain";
 import { copyText } from "../workspace/clipboard.js";
 import { formatTimestamp } from "../workspace/timeFormat.js";
@@ -25,7 +26,9 @@ const props = defineProps({
   closing: Boolean,
   clipboard: Object,
   runtimeName: String,
+  selectedId: { type: String, default: "" },
 });
+const emit = defineEmits(["update:selectedId", "library-change"]);
 const scenarios = ref([]);
 const reports = ref([]);
 const selectedScenarioId = ref("");
@@ -62,6 +65,17 @@ const cleanupLabel = computed(() => {
   if (report.value?.cleanup === "retry-on-connect") return "下次连接重试";
   return "已释放或交由重连清理";
 });
+const formatLabels = { json: "JSON", text: "Text", hex: "HEX" };
+const responseMatchLabels = {
+  any: "任意响应",
+  equals: "完全匹配",
+  contains: "包含文本",
+  prefix: "前缀匹配",
+};
+const messageFormats = SCENARIO_MESSAGE_FORMATS.map((value) => ({
+  value,
+  label: formatLabels[value],
+}));
 function refreshLibrarySnapshot() {
   scenarios.value = props.repository.scenarios;
   reports.value = props.repository.reports;
@@ -73,11 +87,15 @@ function loadScenarioDraft(value) {
 }
 function selectScenario() {
   const item = scenarios.value.find((s) => s.id === selectedScenarioId.value);
-  if (item) loadScenarioDraft(item);
+  if (item) {
+    loadScenarioDraft(item);
+    emit("update:selectedId", item.id);
+  }
 }
 function createScenarioDraft() {
   selectedScenarioId.value = "";
   loadScenarioDraft(scenarioExample(globalThis.crypto.randomUUID()));
+  emit("update:selectedId", "");
   notice.value = "新场景草稿";
 }
 function readScenarioDraft() {
@@ -96,6 +114,7 @@ async function runLibraryAction(work) {
   try {
     await work();
     refreshLibrarySnapshot();
+    emit("library-change", scenarios.value);
   } catch (e) {
     error.value = e?.message || String(e);
   } finally {
@@ -238,6 +257,14 @@ function changeAssertionOperator(rule) {
     rule.max = 100;
   } else rule.expected = rule.operator === "type" ? "number" : "ok";
 }
+function changeResponseFormat() {
+  if (draft.value.responseFormat === "json") {
+    draft.value.correlationPath ||= "requestId";
+  } else {
+    draft.value.correlationPath = "";
+    draft.value.responseMatch ||= { operator: "any", value: "" };
+  }
+}
 watch(
   importText,
   () => {
@@ -251,10 +278,20 @@ onBeforeUnmount(() => {
   importRevision++;
 });
 watch(() => props.state, refreshLibrarySnapshot);
+watch(
+  () => props.selectedId,
+  (id) => {
+    if (id && id !== selectedScenarioId.value) {
+      selectedScenarioId.value = id;
+      selectScenario();
+    }
+  },
+);
 onMounted(async () => {
   try {
     await props.repository.load();
     refreshLibrarySnapshot();
+    emit("library-change", scenarios.value);
     if (scenarios.value.length) {
       selectedScenarioId.value = scenarios.value[0].id;
       selectScenario();
@@ -351,6 +388,40 @@ onMounted(async () => {
               aria-label="发布主题"
               spellcheck="false"
           /></label>
+          <div class="scenario-fields">
+            <label
+              >请求格式<select
+                v-model="draft.requestFormat"
+                aria-label="请求消息格式"
+              >
+                <option
+                  v-for="item in messageFormats"
+                  :key="`request-${item.value}`"
+                  :value="item.value"
+                >
+                  {{ item.label }}
+                </option>
+              </select>
+            </label>
+            <label
+              >响应格式<select
+                v-model="draft.responseFormat"
+                aria-label="响应消息格式"
+                @change="changeResponseFormat"
+              >
+                <option
+                  v-for="item in messageFormats"
+                  :key="`response-${item.value}`"
+                  :value="item.value"
+                >
+                  {{ item.label }}
+                </option>
+              </select>
+            </label>
+          </div>
+          <p class="scenario-note">
+            请求和响应格式可以独立设置。执行期间只为响应主题建立临时订阅，不会修改订阅列表。
+          </p>
           <label
             >响应主题<input
               v-model="draft.responseTopic"
@@ -375,13 +446,18 @@ onMounted(async () => {
               aria-label="请求载荷模板"
               rows="4"
               spellcheck="false"
-            /><small
-              >变量放在 JSON 字符串内；关联字段始终写入本轮唯一
+            /><small v-if="draft.requestFormat === 'json'"
+              >JSON 模板中的变量会安全转义，关联字段始终写入本轮唯一
               requestId。</small
+            ><small v-else-if="draft.requestFormat === 'hex'"
+              >输入空格分隔的十六进制字节，例如 01 03 00
+              FF。变量会先替换，再校验字节。</small
+            ><small v-else
+              >Text 模板按原文发送，变量会先替换，不会自动转为 JSON。</small
             ></label
           >
           <div class="scenario-fields">
-            <label
+            <label v-if="draft.responseFormat === 'json'"
               >请求/响应关联路径<input
                 v-model="draft.correlationPath"
                 aria-label="关联字段路径"
@@ -401,11 +477,50 @@ onMounted(async () => {
               </select></label
             >
           </div>
+          <div
+            v-if="draft.responseFormat !== 'json'"
+            class="scenario-response-match"
+          >
+            <label
+              >响应匹配<select
+                v-model="draft.responseMatch.operator"
+                aria-label="响应匹配方式"
+              >
+                <option
+                  v-for="(label, operator) in responseMatchLabels"
+                  :key="operator"
+                  :value="operator"
+                >
+                  {{ label }}
+                </option>
+              </select>
+            </label>
+            <label v-if="draft.responseMatch.operator !== 'any'"
+              >匹配值<input
+                v-model="draft.responseMatch.value"
+                aria-label="响应匹配值"
+                :placeholder="
+                  draft.responseFormat === 'hex' ? 'AA 55 01' : 'OK'
+                "
+                spellcheck="false"
+              /><small v-if="draft.responseFormat === 'hex'"
+                >HEX 响应支持完全匹配、包含或前缀匹配。</small
+              ></label
+            >
+          </div>
           <p class="scenario-note">
-            关联只支持点分隔 JSON 字段。保留响应、旧请求、无效 JSON
-            不作为成功证据；QoS ACK 不代表业务通过。
+            <template v-if="draft.responseFormat === 'json'">
+              关联只支持点分隔 JSON 字段。保留响应、旧请求、无效 JSON
+              不作为成功证据；QoS ACK 不代表业务通过。
+            </template>
+            <template v-else>
+              保留响应、旧请求和不符合匹配规则的响应会记录为证据，但不会判定场景成功。
+            </template>
           </p>
-          <fieldset class="scenario-assertions">
+          <fieldset
+            v-if="draft.responseFormat === 'json'"
+            class="scenario-assertions"
+          >
             <legend>业务断言（全部满足才通过）</legend>
             <div
               v-for="(rule, index) in draft.assertions"
@@ -483,8 +598,10 @@ onMounted(async () => {
           </fieldset>
           <div class="scenario-actions">
             <button data-action="save-scenario" @click="saveScenario">
-              {{ saving ? "保存中…" : "保存场景" }}</button
-            ><button :disabled="!selectedScenarioId" @click="removeScenario">
+              {{ saving ? "保存中…" : "保存场景" }}</button><button
+              :disabled="!selectedScenarioId"
+              @click="removeScenario"
+            >
               {{ confirmingDelete ? "确认删除场景" : "删除场景" }}
             </button>
           </div>

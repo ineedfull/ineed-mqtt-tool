@@ -1,3 +1,9 @@
+//! MQTT connection ownership for the Tauri runtime.
+//!
+//! This module keeps the session, acknowledgement, reconnect and shutdown
+//! state together. Renderer commands are accepted at the bottom boundary,
+//! validated before a session is created, and emitted events always carry the
+//! session identity so an older connection cannot update a replacement.
 mod config;
 mod diagnostics;
 use config::*;

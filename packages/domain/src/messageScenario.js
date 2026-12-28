@@ -1,6 +1,8 @@
 /* global TextEncoder */
 const forbidden = new Set(["__proto__", "prototype", "constructor"]);
 const types = ["string", "number", "boolean", "object", "array", "null"];
+export const SCENARIO_MESSAGE_FORMATS = Object.freeze(["json", "text", "hex"]);
+const responseMatchOperators = ["any", "equals", "contains", "prefix"];
 export const SCENARIO_LIMITS = Object.freeze({
   scenarios: 100,
   reports: 30,
@@ -15,6 +17,32 @@ function string(value, label, max = 1024) {
   if (typeof value !== "string" || !value.trim() || value.length > max)
     throw new Error(`${label}无效`);
   return value;
+}
+function messageFormat(value, label, fallback = "json") {
+  const candidate = value ?? fallback;
+  if (!SCENARIO_MESSAGE_FORMATS.includes(candidate))
+    throw new Error(`${label}格式无效`);
+  return candidate;
+}
+function normalizeHex(value, label) {
+  const compact = String(value ?? "")
+    .replace(/^0x/i, "")
+    .replace(/\s+/g, "");
+  if (!compact || compact.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(compact))
+    throw new Error(`${label}必须是偶数位十六进制字节`);
+  return compact.toLowerCase();
+}
+function renderTemplate(template, variables, json = false) {
+  return template.replace(/\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}/g, (_, key) => {
+    if (!Object.hasOwn(variables, key)) throw new Error(`缺少变量 ${key}`);
+    return json ? JSON.stringify(variables[key]).slice(1, -1) : variables[key];
+  });
+}
+function encodeHex(value, label = "HEX 载荷") {
+  const compact = normalizeHex(value, label);
+  return Uint8Array.from(compact.match(/../g), (pair) =>
+    Number.parseInt(pair, 16),
+  );
 }
 function pathParts(path) {
   string(path, "JSON 字段路径", 256);
@@ -75,6 +103,8 @@ export function normalizeScenario(input) {
   }
   if (!Number.isSafeInteger(input.version) || input.version < 1)
     throw new Error("场景版本必须是正整数");
+  const requestFormat = messageFormat(input.requestFormat, "请求消息");
+  const responseFormat = messageFormat(input.responseFormat, "响应消息");
   if (
     !Number.isInteger(input.timeoutMs) ||
     input.timeoutMs < 50 ||
@@ -82,7 +112,21 @@ export function normalizeScenario(input) {
   )
     throw new Error("超时必须为50至300000毫秒");
   if (![0, 1, 2].includes(input.qos)) throw new Error("QoS 无效");
-  pathParts(input.correlationPath);
+  const correlationPath = input.correlationPath ?? "requestId";
+  if (responseFormat === "json") pathParts(correlationPath);
+  else if (correlationPath !== "") pathParts(correlationPath);
+  const responseMatch = input.responseMatch ?? { operator: "any", value: "" };
+  if (
+    !responseMatch ||
+    !responseMatchOperators.includes(responseMatch.operator) ||
+    typeof responseMatch.value !== "string" ||
+    responseMatch.value.length > 4096
+  )
+    throw new Error("响应匹配规则无效");
+  if (responseMatch.operator !== "any" && !responseMatch.value.trim())
+    throw new Error("响应匹配值不能为空");
+  if (responseFormat === "hex" && responseMatch.operator !== "any")
+    normalizeHex(responseMatch.value, "HEX 响应匹配值");
   if (
     !Array.isArray(input.assertions) ||
     !input.assertions.length ||
@@ -136,17 +180,17 @@ export function normalizeScenario(input) {
       SCENARIO_LIMITS.payload,
     ),
     variables: clone(variables),
-    correlationPath: input.correlationPath,
+    requestFormat,
+    responseFormat,
+    correlationPath,
+    responseMatch: {
+      operator: responseMatch.operator,
+      value: responseMatch.value,
+    },
     timeoutMs: input.timeoutMs,
     qos: input.qos,
     assertions,
   };
-}
-function render(template, variables, json = false) {
-  return template.replace(/\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}/g, (_, key) => {
-    if (!Object.hasOwn(variables, key)) throw new Error(`缺少变量 ${key}`);
-    return json ? JSON.stringify(variables[key]).slice(1, -1) : variables[key];
-  });
 }
 function topic(value) {
   if (!value || /[+#]|\p{Cc}/u.test(value) || value.length > 4096)
@@ -156,18 +200,53 @@ function topic(value) {
 export function prepareScenario(input, requestId) {
   const scenario = normalizeScenario(input);
   const variables = { ...scenario.variables, requestId };
-  const payload = JSON.parse(render(scenario.payloadTemplate, variables, true));
-  if (!payload || typeof payload !== "object" || Array.isArray(payload))
-    throw new Error("请求载荷必须是 JSON 对象");
-  assignField(payload, scenario.correlationPath, requestId);
-  const serialized = JSON.stringify(payload);
-  if (new TextEncoder().encode(serialized).byteLength > SCENARIO_LIMITS.payload)
-    throw new Error("请求载荷过大");
+  let payload;
+  if (scenario.requestFormat === "json") {
+    const value = JSON.parse(
+      renderTemplate(scenario.payloadTemplate, variables, true),
+    );
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      throw new Error("JSON 请求载荷必须是对象");
+    assignField(value, scenario.correlationPath || "requestId", requestId);
+    payload = JSON.stringify(value);
+  } else if (scenario.requestFormat === "hex") {
+    payload = encodeHex(
+      renderTemplate(scenario.payloadTemplate, variables),
+      "HEX 请求载荷",
+    );
+  } else {
+    payload = renderTemplate(scenario.payloadTemplate, variables);
+  }
+  const payloadBytes =
+    payload instanceof Uint8Array
+      ? payload.byteLength
+      : new TextEncoder().encode(payload).byteLength;
+  if (payloadBytes > SCENARIO_LIMITS.payload) throw new Error("请求载荷过大");
   return {
     publishTopic: topic(render(scenario.publishTopic, variables)),
     responseTopic: topic(render(scenario.responseTopic, variables)),
-    payload: serialized,
+    payload,
+    byteLength: payloadBytes,
   };
+}
+
+function render(value, variables) {
+  return renderTemplate(value, variables);
+}
+
+export function matchesResponse(value, scenario) {
+  const matcher = scenario.responseMatch ?? { operator: "any", value: "" };
+  if (matcher.operator === "any") return true;
+  if (scenario.responseFormat === "hex") {
+    const actual = value.rawHex.toLowerCase();
+    const expected = normalizeHex(matcher.value, "HEX 响应匹配值");
+    if (matcher.operator === "equals") return actual === expected;
+    if (matcher.operator === "prefix") return actual.startsWith(expected);
+    return actual.includes(expected);
+  }
+  if (matcher.operator === "equals") return value.raw === matcher.value;
+  if (matcher.operator === "prefix") return value.raw.startsWith(matcher.value);
+  return value.raw.includes(matcher.value);
 }
 function jsonType(value) {
   return value === null
@@ -207,6 +286,9 @@ export function scenarioExample(id = "example-scenario") {
     payloadTemplate: '{"requestId":"{{requestId}}","command":"read"}',
     variables: { device: "unit-1" },
     correlationPath: "requestId",
+    requestFormat: "json",
+    responseFormat: "json",
+    responseMatch: { operator: "any", value: "" },
     timeoutMs: 5000,
     qos: 1,
     assertions: [

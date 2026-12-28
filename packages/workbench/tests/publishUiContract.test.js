@@ -37,7 +37,7 @@ test('timed publishing uses the guarded broker workflow and validates its interv
   assert.doesNotMatch(timer, /\bdoPublish\s*\(/);
   assert.match(timer, /Number\.isFinite\(interval\)/);
   assert.match(timer, /Number\.isInteger\(interval\)/);
-  assert.match(timer, /interval < 1 \|\| interval > 999/);
+  assert.match(timer, /interval\s*<\s*1\s*\|\|\s*interval\s*>\s*999/);
 });
 
 test('publish timers are reset through one helper during unmount', () => {
@@ -56,7 +56,13 @@ test('publish controls expose connection, validation, overlap, and error states'
 
   assert.match(template, /class="publish-bar__timer-btn"[^>]*:disabled="!canStartTimer"/);
   assert.match(template, /class="publish-bar__send"[^>]*:disabled="!canPublish"/);
-  assert.match(template, /\{\{ publishing \? '发送中\.\.\.' : '发送' \}\}/);
-  assert.match(template, /v-if="publishError" class="publish-bar__error" role="alert">\{\{ publishError \}\}/);
+  assert.match(
+    template,
+    /\{\{\s*publishing\s*\?\s*["']发送中\.\.\.["']\s*:\s*["']发送["']\s*\}\}/,
+  );
+  assert.match(
+    template,
+    /v-if="publishError"\s+class="publish-bar__error"\s+role="alert"\s*>\s*\{\{\s*publishError\s*\}\}/s,
+  );
   assert.match(cssSource, /\.publish-bar__error\s*\{[^}]*color:\s*var\(--error\)/s);
 });

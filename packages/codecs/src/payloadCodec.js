@@ -3,17 +3,37 @@ const decoder = new TextDecoder();
 
 export function encodePayload(value, sendMode = 'plain') {
   const text = String(value ?? '');
+  if (sendMode === 'rawHex') {
+    const compact = text.replace(/^0x/i, '').replace(/\s+/g, '');
+    if (!compact || compact.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(compact)) {
+      return {
+        payload: new Uint8Array(),
+        byteLength: 0,
+        valid: false,
+        error: '原始 HEX 必须是偶数位十六进制字节',
+      };
+    }
+    const payload = Uint8Array.from(
+      compact.match(/../g),
+      pair => Number.parseInt(pair, 16),
+    );
+    return { payload, byteLength: payload.length, valid: true, error: '' };
+  }
   const bytes = encoder.encode(text);
   if (sendMode === 'hex') {
     return {
       payload: bytes,
-      byteLength: bytes.length
+      byteLength: bytes.length,
+      valid: true,
+      error: '',
     };
   }
 
   return {
     payload: text,
-    byteLength: bytes.length
+    byteLength: bytes.length,
+    valid: true,
+    error: '',
   };
 }
 

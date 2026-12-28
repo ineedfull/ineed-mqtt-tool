@@ -42,6 +42,7 @@ function createFakeRuntime({
   let saveSetting = async () => ({ ok: true });
   let saveMessages = async () => ({ ok: true });
   let saveLogs = async () => ({ ok: true });
+  let queryMessages = async () => ({ rows: [], total: 0, page: 1, pageSize: 100 });
   let disconnect = async () => ({ ok: true });
   let unsubscribe = async () => ({ ok: true });
   let removeSubscription = async () => ({ ok: true });
@@ -94,6 +95,10 @@ function createFakeRuntime({
   adapter.history.saveLogs = async (...args) => {
     calls.push(['history.saveLogs', ...args]);
     return saveLogs(...args);
+  };
+  adapter.history.queryMessages = async (...args) => {
+    calls.push(['history.queryMessages', ...args]);
+    return queryMessages(...args);
   };
   adapter.mqtt.connect = async (...args) => {
     calls.push(['mqtt.connect', ...args]);
@@ -177,6 +182,7 @@ function createFakeRuntime({
     setSaveSetting(next) { saveSetting = next; },
     setSaveMessages(next) { saveMessages = next; },
     setSaveLogs(next) { saveLogs = next; },
+    setQueryMessages(next) { queryMessages = next; },
     setDisconnect(next) { disconnect = next; },
     setConnect(next) { connectRuntime = next; },
     setUnsubscribe(next) { unsubscribe = next; },
@@ -473,6 +479,127 @@ describe('MqttToolShell mounted workflows', () => {
     expect(wrapper.get('.publish-bar__error').attributes('role')).toBe('alert');
     expect(wrapper.get('.publish-bar__error').text()).toContain('broker denied publish');
     expect(wrapper.find('.publish-bar__notice').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('loads outgoing history and restores original HEX bytes before sending', async () => {
+    const runtime = createFakeRuntime();
+    runtime.setQueryMessages(async filter => ({
+      rows: [{
+        id: 77,
+        connection_id: 'connection-1',
+        topic: 'device/raw',
+        payload: '010300FF',
+        direction: 'out',
+        qos: 2,
+        retained: 1,
+        format: 'hex',
+        created_at: '2026-12-28 12:00:00.000',
+      }],
+      total: 1,
+      page: filter.page,
+      pageSize: filter.pageSize,
+    }));
+    const wrapper = await mountShell(runtime);
+    await connect(wrapper);
+
+    await wrapper.get('.publish-history-anchor button').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('.publish-history-menu__item').text()).toContain('device/raw');
+    await wrapper.get('.publish-history-menu__item').trigger('click');
+    expect(wrapper.get('#publish-topic').element.value).toBe('device/raw');
+    expect(wrapper.get('[aria-pressed="true"][title="按输入的十六进制字节原样发送"]').exists()).toBe(true);
+    expect(wrapper.get('.publish-footer__status').text()).toContain('4 B · 原始 HEX');
+
+    await wrapper.get('.publish-bar__send').trigger('click');
+    await flushPromises();
+    const publishCall = runtime.calls.find(call => call[0] === 'mqtt.publish');
+    expect(publishCall[1]).toBe('connection-1');
+    expect(publishCall[2]).toBe('device/raw');
+    expect([...publishCall[3]]).toEqual([0x01, 0x03, 0x00, 0xff]);
+    expect(publishCall[4]).toBe(2);
+    expect(publishCall[5]).toBe(true);
+    wrapper.unmount();
+  });
+
+  it('restores JSON history as text and does not treat a string zero Retain as enabled', async () => {
+    const runtime = createFakeRuntime();
+    runtime.setQueryMessages(async () => ({
+      rows: [{
+        id: 78,
+        connection_id: 'connection-1',
+        topic: 'device/json',
+        payload: '{"enabled":true}',
+        direction: 'out',
+        qos: 1,
+        retained: '0',
+        format: 'json',
+      }],
+      total: 1,
+      page: 1,
+      pageSize: 50,
+    }));
+    const wrapper = await mountShell(runtime);
+    await connect(wrapper);
+
+    await wrapper.get('.publish-history-anchor button').trigger('click');
+    await flushPromises();
+    const historyItem = wrapper.get('.publish-history-menu__item');
+    expect(historyItem.text()).not.toContain('Retain');
+    await historyItem.trigger('click');
+    expect(wrapper.get('[aria-pressed="true"][title="发送 UTF-8 文本"]').exists()).toBe(true);
+    expect(wrapper.get('[aria-label="发布 Retain"]').element.value).toBe('false');
+    await wrapper.get('.publish-bar__send').trigger('click');
+    await flushPromises();
+    const publishCall = runtime.calls.find(call => call[0] === 'mqtt.publish');
+    expect(publishCall[3]).toBe('{"enabled":true}');
+    wrapper.unmount();
+  });
+
+  it('blocks malformed original HEX before the runtime publish call', async () => {
+    const runtime = createFakeRuntime();
+    const wrapper = await mountShell(runtime);
+    await connect(wrapper);
+    await wrapper.get('button[title="按输入的十六进制字节原样发送"]').trigger('click');
+    wrapper.vm.pubPayload = '0x123';
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.get('.publish-bar__error').text()).toContain('偶数位');
+    expect(wrapper.get('.publish-bar__send').attributes('disabled')).toBeDefined();
+    await wrapper.get('.publish-bar__send').trigger('click');
+    expect(runtime.calls.filter(call => call[0] === 'mqtt.publish')).toHaveLength(0);
+    wrapper.unmount();
+  });
+
+  it('reloads send history for the selected connection without mixing rows', async () => {
+    const second = connection('connection-2');
+    const runtime = createFakeRuntime({ connections: [connection(), second] });
+    runtime.setQueryMessages(async filter => ({
+      rows: [{
+        id: filter.connId === 'connection-2' ? 82 : 81,
+        connection_id: filter.connId,
+        topic: filter.connId === 'connection-2' ? 'second/topic' : 'first/topic',
+        payload: filter.connId === 'connection-2' ? 'second' : 'first',
+        direction: 'out',
+        qos: 0,
+        retained: 0,
+        format: 'text',
+      }],
+      total: 1,
+      page: filter.page,
+      pageSize: filter.pageSize,
+    }));
+    const wrapper = await mountShell(runtime);
+    await connect(wrapper);
+    await wrapper.findAll('.conn-item__select')[1].trigger('click');
+    await flushPromises();
+
+    const historyQueries = runtime.calls.filter(call => call[0] === 'history.queryMessages');
+    expect(historyQueries.at(-1)[1]).toMatchObject({ connId: 'connection-2', direction: 'out' });
+    await wrapper.get('.publish-history-anchor button').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('.publish-history-menu__item').text()).toContain('second/topic');
+    expect(wrapper.get('.publish-history-menu__item').text()).not.toContain('first/topic');
     wrapper.unmount();
   });
 

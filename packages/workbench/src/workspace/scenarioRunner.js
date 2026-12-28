@@ -3,6 +3,7 @@ import {
   prepareScenario,
   evaluateAssertions,
   readField,
+  matchesResponse,
   SCENARIO_LIMITS,
 } from "@ineed-mqtt-tool/domain";
 const cloneJson = (value) => JSON.parse(JSON.stringify(value));
@@ -116,9 +117,34 @@ export function createScenarioRunner({
         recordEvidence(run, message, "old-timestamp");
         continue;
       }
-      const { raw, truncated, invalidUtf8 } = decodeMessageEvidence(message);
+      const { raw, rawHex, truncated, invalidUtf8 } =
+        decodeMessageEvidence(message);
       if (truncated) {
         recordEvidence(run, message, "oversize");
+        continue;
+      }
+      const responseFormat = run.report.scenario.responseFormat || "json";
+      if (responseFormat === "text" && invalidUtf8) {
+        recordEvidence(run, message, "invalid-utf8");
+        continue;
+      }
+      if (responseFormat !== "json") {
+        const evidence = { raw, rawHex };
+        if (!matchesResponse(evidence, run.report.scenario)) {
+          recordEvidence(run, message, "response-mismatch");
+          continue;
+        }
+        recordEvidence(run, message, "matched");
+        run.report.response = {
+          topic: message.topic,
+          format: responseFormat,
+          raw,
+          rawHex: evidence.rawHex,
+          receivedAt: Date.now(),
+          timestamp: message.timestamp ?? null,
+        };
+        run.report.assertions = [];
+        finishRun(run, "pass", "响应已满足消息匹配规则");
         continue;
       }
       if (invalidUtf8) {

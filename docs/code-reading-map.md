@@ -89,6 +89,13 @@ old disconnect result changes UI state or reports an error. Connection dialogs
 lock all fields while saving; each new subscription draft reads the current
 default QoS.
 
+`packages/workbench/src/workspace/mqttPresentation.js` contains read-only
+labels and small display helpers used by the Shell. It formats connection and
+subscription labels, log lines, persistence connection ownership and timer
+interval validity. It does not own reactive state, timers, queues, broker
+operations or cleanup. Those remain in `MqttToolShell.vue` and the lifecycle
+modules described above.
+
 `apps/electron/tests/connectionEditingSmoke.test.js` checks these drafts and
 settings through the production renderer, native MQTT, SQLite and restart.
 `apps/tauri/tests/connectionEditingNative.test.js` checks edited-row reconnects

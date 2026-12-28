@@ -23,6 +23,37 @@ describe('payloadCodec', () => {
     assert.equal(encoded.byteLength, 5);
   });
 
+  it('decodes an original HEX draft into the exact transmitted bytes', () => {
+    const encoded = encodePayload('01 03 00 FF', 'rawHex');
+
+    assert.equal(encoded.valid, true);
+    assert.deepEqual([...encoded.payload], [0x01, 0x03, 0x00, 0xff]);
+    assert.equal(encoded.byteLength, 4);
+  });
+
+  it('accepts an optional HEX prefix and mixed whitespace', () => {
+    const encoded = encodePayload('0x01\n03\t00 ff', 'rawHex');
+
+    assert.equal(encoded.valid, true);
+    assert.deepEqual([...encoded.payload], [0x01, 0x03, 0x00, 0xff]);
+  });
+
+  it('rejects malformed original HEX drafts', () => {
+    const encoded = encodePayload('0x123', 'rawHex');
+
+    assert.equal(encoded.valid, false);
+    assert.equal(encoded.byteLength, 0);
+    assert.match(encoded.error, /偶数位/);
+  });
+
+  it('rejects empty and non-hex original HEX drafts', () => {
+    for (const value of ['', '0x', '01 GG']) {
+      const encoded = encodePayload(value, 'rawHex');
+      assert.equal(encoded.valid, false, value);
+      assert.equal(encoded.byteLength, 0, value);
+    }
+  });
+
   it('truncates long HEX previews and keeps total byte count', () => {
     const preview = toHexPreview(new Uint8Array([1, 2, 3, 4]), 3);
 

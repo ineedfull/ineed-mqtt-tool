@@ -1,3 +1,4 @@
+/* global window */
 import { expect, test } from '@playwright/test';
 import { installPreviewAdapter } from './fixtures/previewAdapter.js';
 
@@ -155,13 +156,18 @@ async function assertColumns(page) {
   const boxes = await page.locator('.mqtt-app').evaluate(app => {
     const connection = app.querySelector('.left-panel').getBoundingClientRect();
     const subscription = app.querySelector('.subscription-panel').getBoundingClientRect();
+    const scenario = app.querySelector('.scenario-resource-panel');
     const main = app.querySelector('.main-area');
     return { connectionRight: connection.right, subscriptionLeft: subscription.left,
-      subscriptionRight: subscription.right, mainLeft: main.getBoundingClientRect().left,
+      subscriptionRight: subscription.right,
+      resourceRight: scenario && window.getComputedStyle(scenario).display !== 'none'
+        ? scenario.getBoundingClientRect().right
+        : subscription.right,
+      mainLeft: main.getBoundingClientRect().left,
       fits: main.scrollWidth <= main.clientWidth && app.scrollWidth <= app.clientWidth };
   });
   expect(boxes.subscriptionLeft).toBeCloseTo(boxes.connectionRight, 0);
-  expect(boxes.mainLeft).toBeCloseTo(boxes.subscriptionRight, 0);
+  expect(boxes.mainLeft).toBeCloseTo(boxes.resourceRight, 0);
   expect(boxes.fits).toBe(true);
 }
 

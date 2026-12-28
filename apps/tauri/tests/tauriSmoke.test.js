@@ -380,8 +380,14 @@ async function runTauriSmoke(appDataPath, { binaryPath, environment = {} } = {})
 
 async function assertBuiltArtifacts(binaryPath) {
   const manifest = await readFile(join(TAURI_DIR, 'Cargo.toml'), 'utf8');
+  const packageJson = JSON.parse(await readFile(join(REPOSITORY_ROOT, 'package.json'), 'utf8'));
+  assert.equal(typeof packageJson.version, 'string');
   assert.match(manifest, /\[package\][\s\S]*?name\s*=\s*"ineed-mqtt-tool"/u);
-  assert.match(manifest, /\[package\][\s\S]*?version\s*=\s*"0\.1\.0"/u);
+  const versionPattern = packageJson.version.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  assert.match(
+    manifest,
+    new RegExp(`\\[package\\][\\s\\S]*?version\\s*=\\s*"${versionPattern}"`, 'u'),
+  );
 
   const binary = await stat(binaryPath);
   assert.equal(binary.isFile(), true, binaryPath);
