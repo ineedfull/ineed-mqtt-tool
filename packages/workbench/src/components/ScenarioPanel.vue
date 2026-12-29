@@ -14,10 +14,20 @@ import {
   SCENARIO_LIMITS,
   SCENARIO_MESSAGE_FORMATS,
 } from "@ineed-mqtt-tool/domain";
+import {
+  ArrowLeft,
+  CircleCheck,
+  CircleX,
+  Play,
+  Save,
+  Square,
+  ClipboardList,
+} from "lucide-vue-next";
 import { copyText } from "../workspace/clipboard.js";
 import { formatTimestamp } from "../workspace/timeFormat.js";
 import "../styles/scenarios.css";
 const props = defineProps({
+  returnLabel: { type: String, default: "返回消息" },
   repository: Object,
   runner: Object,
   connection: Object,
@@ -28,7 +38,7 @@ const props = defineProps({
   runtimeName: String,
   selectedId: { type: String, default: "" },
 });
-const emit = defineEmits(["update:selectedId", "library-change"]);
+const emit = defineEmits(["update:selectedId", "library-change", "back"]);
 const scenarios = ref([]);
 const reports = ref([]);
 const selectedScenarioId = ref("");
@@ -44,14 +54,30 @@ const exportFilename = ref("");
 const exportAreaRef = ref(null);
 const importText = ref("");
 const importPreview = ref(null);
+const backButton = ref(null);
+const editor = ref(null);
+const results = ref(null);
+const compactPane = ref("edit");
 const selectedReport = ref(null);
 const busy = computed(() => {
   void props.state;
   return props.runner.busy;
 });
-const report = computed(
-  () => selectedReport.value || props.latestReport || reports.value[0],
-);
+// Never present the previous scene or a different broker as this draft's verdict.
+// Other runs remain available through the explicit history selector.
+const report = computed(() => {
+  if (selectedReport.value) return selectedReport.value;
+  const matches = (entry) =>
+    entry?.scenario?.id === draft.value.id &&
+    entry.connection?.id === props.connection?.id;
+  if (matches(props.latestReport)) return props.latestReport;
+  return reports.value.find(matches);
+});
+function assertionExpectation(rule) {
+  if (rule.operator === "range") return `${rule.min} 至 ${rule.max}`;
+  if (rule.operator === "type") return `类型 ${rule.expected}`;
+  return `等于 ${JSON.stringify(rule.expected)}`;
+}
 const statusLabels = {
   pass: "通过",
   fail: "失败",
@@ -85,7 +111,18 @@ function loadScenarioDraft(value) {
   variablesText.value = JSON.stringify(value.variables, null, 2);
   confirmingDelete.value = false;
 }
+function resetView() {
+  compactPane.value = "edit";
+  selectedReport.value = null;
+  notice.value = "";
+  error.value = "";
+  exportText.value = "";
+  if (editor.value) editor.value.scrollTop = 0;
+  if (results.value) results.value.scrollTop = 0;
+}
 function selectScenario() {
+  if (!selectedScenarioId.value) return createScenarioDraft();
+  resetView();
   const item = scenarios.value.find((s) => s.id === selectedScenarioId.value);
   if (item) {
     loadScenarioDraft(item);
@@ -93,11 +130,20 @@ function selectScenario() {
   }
 }
 function createScenarioDraft() {
+  resetView();
   selectedScenarioId.value = "";
   loadScenarioDraft(scenarioExample(globalThis.crypto.randomUUID()));
   emit("update:selectedId", "");
   notice.value = "新场景草稿";
 }
+// Both the editor and the resource column must create a new ID, even when
+// the previous draft was already unselected.
+defineExpose({
+  createScenarioDraft,
+  loading,
+  saving,
+  focusBack: () => backButton.value?.focus({ preventScroll: true }),
+});
 function readScenarioDraft() {
   if (draft.value.assertions.some((rule) => rule.invalidExpected))
     throw new Error("equals 期望值必须是有效 JSON 标量");
@@ -130,6 +176,7 @@ async function saveScenario() {
       candidate.version = original.version + 1;
     await props.repository.save(candidate);
     selectedScenarioId.value = candidate.id;
+    emit("update:selectedId", candidate.id);
     loadScenarioDraft(candidate);
     notice.value = "场景已保存";
   });
@@ -226,8 +273,12 @@ async function runScenario() {
   notice.value = "";
   selectedReport.value = null;
   try {
-    await props.runner.start(readScenarioDraft(), props.connection);
+    const run = props.runner.start(readScenarioDraft(), props.connection);
+    compactPane.value = "results";
+    if (results.value) results.value.scrollTop = 0;
+    await run;
   } catch (e) {
+    compactPane.value = "edit";
     error.value = e.message;
   }
 }
@@ -278,6 +329,7 @@ onBeforeUnmount(() => {
   importRevision++;
 });
 watch(() => props.state, refreshLibrarySnapshot);
+watch(() => props.connection?.id, resetView);
 watch(
   () => props.selectedId,
   (id) => {
@@ -310,30 +362,77 @@ onMounted(async () => {
     :aria-busy="loading || saving"
   >
     <header class="scenario-panel__header">
-      <div>
-        <h2>设备消息场景测试</h2>
-        <p>
-          当前连接：{{ connection?.name || "未选择" }} ·
-          先确认响应订阅，再发送指令并校验业务响应。
-        </p>
+      <div class="scenario-heading">
+        <button ref="backButton" class="scenario-back" @click="emit('back')">
+          <ArrowLeft :size="16" aria-hidden="true" />{{ returnLabel }}
+        </button>
+        <h2>消息场景</h2>
       </div>
       <div class="scenario-actions">
         <button
           :disabled="loading || saving || closing"
           @click="createScenarioDraft"
         >
-          新建场景</button
-        ><button
+          新建场景
+        </button>
+        <button
           data-action="export-scenarios"
           :disabled="!scenarios.length"
           @click="exportLibrary"
         >
           导出场景
         </button>
+        <button
+          data-action="save-scenario"
+          :disabled="loading || saving || closing"
+          @click="saveScenario"
+        >
+          <Save :size="15" aria-hidden="true" />{{
+            saving ? "保存中…" : "保存场景"
+          }}
+        </button>
+        <button
+          v-if="busy"
+          class="scenario-stop"
+          title="停止等待，已发指令无法撤回"
+          @click="runner.stop()"
+        >
+          <Square :size="14" aria-hidden="true" />停止
+        </button>
+        <button
+          v-else
+          data-action="run-scenario"
+          :disabled="
+            loading || saving || closing || connection?.status !== 'connected'
+          "
+          @click="runScenario"
+        >
+          <Play :size="15" aria-hidden="true" />执行当前草稿
+        </button>
       </div>
     </header>
+    <div class="scenario-pane-switch" aria-label="切换场景内容">
+      <button
+        :aria-pressed="compactPane === 'edit'"
+        @click="compactPane = 'edit'"
+      >
+        场景配置
+      </button>
+      <button
+        :aria-pressed="compactPane === 'results'"
+        @click="compactPane = 'results'"
+      >
+        执行结果
+      </button>
+    </div>
     <p v-if="error" role="alert" class="scenario-error">{{ error }}</p>
-    <p v-if="notice" role="status">{{ notice }}</p>
+    <p v-if="notice" role="status" class="scenario-notice">{{ notice }}</p>
+    <p v-if="busy" role="status" class="scenario-notice">
+      正在执行或清理订阅。返回实时视图不会中断任务。
+    </p>
+    <p v-else-if="connection?.status !== 'connected'" class="scenario-notice">
+      连接 Broker 后即可执行场景。
+    </p>
     <section v-if="exportText" class="scenario-export" aria-label="导出 JSON">
       <h3>导出 JSON · {{ exportFilename }}</h3>
       <p>
@@ -359,10 +458,11 @@ onMounted(async () => {
         ><button @click="exportText = ''">关闭导出</button>
       </div>
     </section>
-    <div class="scenario-grid">
-      <div class="scenario-editor">
-        <label
-          >已保存场景<select
+    <div class="scenario-grid" :data-pane="compactPane">
+      <div ref="editor" class="scenario-editor">
+        <div class="scenario-section-title">
+          <h3>场景配置</h3>
+          <select
             v-model="selectedScenarioId"
             aria-label="已保存场景"
             :disabled="loading || saving"
@@ -372,22 +472,33 @@ onMounted(async () => {
             <option v-for="item in scenarios" :key="item.id" :value="item.id">
               {{ item.name }} · v{{ item.version }}
             </option>
-          </select></label
+          </select>
+        </div>
+        <fieldset
+          class="scenario-form"
+          :disabled="loading || saving || closing"
         >
-        <fieldset :disabled="loading || saving || closing">
-          <legend>场景配置 · v{{ draft.version }}</legend>
+          <legend>基本信息</legend>
           <label
             >场景名称<input
               v-model="draft.name"
               aria-label="场景名称"
               maxlength="128"
           /></label>
-          <label
-            >发布主题<input
-              v-model="draft.publishTopic"
-              aria-label="发布主题"
-              spellcheck="false"
-          /></label>
+          <div class="scenario-fields scenario-topics">
+            <label
+              >发布主题<input
+                v-model="draft.publishTopic"
+                aria-label="发布主题"
+                spellcheck="false"
+            /></label>
+            <label
+              >响应主题<input
+                v-model="draft.responseTopic"
+                aria-label="响应主题"
+                spellcheck="false"
+            /></label>
+          </div>
           <div class="scenario-fields">
             <label
               >请求格式<select
@@ -420,20 +531,16 @@ onMounted(async () => {
             </label>
           </div>
           <p class="scenario-note">
-            请求和响应格式可以独立设置。执行期间只为响应主题建立临时订阅，不会修改订阅列表。
+            响应主题不支持通配符。执行时临时订阅，不改变左侧订阅列表。
           </p>
+        </fieldset>
+        <fieldset
+          class="scenario-form"
+          :disabled="loading || saving || closing"
+        >
+          <legend>请求与校验</legend>
           <label
-            >响应主题<input
-              v-model="draft.responseTopic"
-              aria-label="响应主题"
-              spellcheck="false"
-            /><small
-              >具体主题；可使用 &#123;&#123;device&#125;&#125; 或
-              &#123;&#123;requestId&#125;&#125;，不支持通配符。</small
-            ></label
-          >
-          <label
-            >变量（JSON 字符串对象）<textarea
+            >场景变量（JSON 字符串对象）<textarea
               v-model="variablesText"
               aria-label="场景变量"
               rows="3"
@@ -444,7 +551,7 @@ onMounted(async () => {
             >请求载荷模板<textarea
               v-model="draft.payloadTemplate"
               aria-label="请求载荷模板"
-              rows="4"
+              rows="3"
               spellcheck="false"
             /><small v-if="draft.requestFormat === 'json'"
               >JSON 模板中的变量会安全转义，关联字段始终写入本轮唯一
@@ -526,6 +633,7 @@ onMounted(async () => {
               v-for="(rule, index) in draft.assertions"
               :key="index"
               class="scenario-rule"
+              :class="{ 'scenario-rule--range': rule.operator === 'range' }"
             >
               <label
                 >字段路径<input
@@ -596,16 +704,16 @@ onMounted(async () => {
               添加断言
             </button>
           </fieldset>
-          <div class="scenario-actions">
-            <button data-action="save-scenario" @click="saveScenario">
-              {{ saving ? "保存中…" : "保存场景" }}</button><button
-              :disabled="!selectedScenarioId"
-              @click="removeScenario"
-            >
-              {{ confirmingDelete ? "确认删除场景" : "删除场景" }}
-            </button>
-          </div>
         </fieldset>
+        <div class="scenario-actions">
+          <button
+            class="scenario-delete"
+            :disabled="!selectedScenarioId || loading || saving || closing"
+            @click="removeScenario"
+          >
+            {{ confirmingDelete ? "确认删除场景" : "删除场景" }}
+          </button>
+        </div>
         <details class="scenario-import">
           <summary>导入场景</summary>
           <p>
@@ -646,31 +754,11 @@ onMounted(async () => {
           </div>
         </details>
       </div>
-      <aside class="scenario-results" aria-label="场景执行结果">
-        <div class="scenario-actions">
-          <button
-            data-action="run-scenario"
-            :disabled="
-              loading ||
-              saving ||
-              closing ||
-              busy ||
-              connection?.status !== 'connected'
-            "
-            @click="runScenario"
-          >
-            执行当前草稿</button
-          ><button :disabled="!busy" @click="runner.stop()">停止</button>
-        </div>
-        <p class="scenario-note">停止会结束等待，已发布的指令无法撤回。</p>
-        <p v-if="busy" role="status">
-          执行中或等待订阅清理，订阅编辑将在本轮释放后继续。
-        </p>
-        <p v-if="connection?.status !== 'connected'">
-          请先连接 MQTT Broker，再执行场景。
-        </p>
-        <label v-if="reports.length"
-          >历史报告<select
+      <aside ref="results" class="scenario-results" aria-label="场景执行结果">
+        <div class="scenario-section-title">
+          <h3>执行结果</h3>
+          <select
+            v-if="reports.length"
             :value="selectedReport?.runId || ''"
             aria-label="场景历史报告"
             @change="
@@ -678,24 +766,43 @@ onMounted(async () => {
                 reports.find((r) => r.runId === $event.target.value) || null
             "
           >
-            <option value="">最新结果</option>
+            <option value="">当前场景 · 最新结果</option>
             <option
               v-for="item in reports"
               :key="item.runId"
               :value="item.runId"
             >
-              {{ formatTimestamp(item.startedAt) }} · {{ item.scenario.name }} ·
+              {{ formatTimestamp(item.startedAt) }} ·
+              {{ item.connection?.name }} · {{ item.scenario.name }} ·
               {{ statusLabels[item.status] }}
             </option>
-          </select></label
-        >
-        <template v-if="report"
-          ><h3 aria-live="polite">
-            {{ statusLabels[report.status] || report.status }} ·
-            {{ report.scenario.name }}
-          </h3>
-          <p>{{ report.reason }}</p>
+          </select>
+        </div>
+        <template v-if="report">
+          <div class="scenario-verdict" :data-status="report.status">
+            <h3 aria-live="polite">
+              <CircleCheck
+                v-if="report.status === 'pass'"
+                :size="19"
+                aria-hidden="true"
+              />
+              <CircleX v-else :size="19" aria-hidden="true" />
+              {{ statusLabels[report.status] || report.status }} ·
+              {{ report.scenario.name }}
+            </h3>
+            <p>{{ report.reason }}</p>
+          </div>
           <dl>
+            <dt>执行连接</dt>
+            <dd>{{ report.connection?.name || "—" }}</dd>
+            <dt>执行耗时</dt>
+            <dd>
+              {{
+                report.finishedAt == null
+                  ? "—"
+                  : report.finishedAt - report.startedAt + " ms"
+              }}
+            </dd>
             <dt>开始时间</dt>
             <dd>{{ formatTimestamp(report.startedAt) }}</dd>
             <dt>结束时间</dt>
@@ -713,22 +820,35 @@ onMounted(async () => {
           <p v-if="report.cleanupError" role="alert">
             {{ report.cleanupError }}
           </p>
-          <ul>
-            <li v-for="(rule, index) in report.assertions" :key="index">
-              {{ rule.passed ? "通过" : "失败" }} · {{ rule.path }} ·
-              {{ rule.operator }} · 实际
-              {{ rule.missing ? "缺失" : JSON.stringify(rule.actual) }}
-            </li>
-          </ul>
+          <template v-if="report.assertions?.length">
+            <h4>业务断言</h4>
+            <ul class="scenario-checks">
+              <li v-for="(rule, index) in report.assertions" :key="index">
+                <strong :class="rule.passed ? 'check-pass' : 'check-fail'">{{
+                  rule.passed ? "通过" : "失败"
+                }}</strong>
+                <code>{{ rule.path }}</code>
+                <span>{{ assertionExpectation(rule) }}</span>
+                <span
+                  >实际
+                  {{
+                    rule.missing ? "缺失" : JSON.stringify(rule.actual)
+                  }}</span
+                >
+              </li>
+            </ul>
+          </template>
           <button @click="exportReport">导出结果 JSON</button>
-          <details open>
+          <details>
             <summary>原始收发证据与场景快照</summary>
             <pre>{{ JSON.stringify(report, null, 2) }}</pre>
           </details></template
         >
-        <p v-else>
-          尚无执行结果。报告保留最近30次执行，包含当时的场景快照、原文与断言。
-        </p>
+        <div v-else class="scenario-empty">
+          <ClipboardList :size="34" aria-hidden="true" />
+          <h4>{{ busy ? "等待设备响应" : "当前场景暂无结果" }}</h4>
+          <p>执行后可在这里查看响应、耗时和校验结果。</p>
+        </div>
       </aside>
     </div>
   </section>

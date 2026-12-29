@@ -8,16 +8,18 @@ export function useDesktopLayout(product) {
   const density = ref(saved.density === 'compact' ? 'compact' : 'comfortable');
   const sidebarWidth = ref(clamp(saved.sidebarWidth, 240, 210, 380));
   const sidebarOpen = ref(typeof saved.sidebarOpen === 'boolean' ? saved.sidebarOpen : !(globalThis.matchMedia?.('(max-width: 760px)').matches ?? false));
+  const scenariosOpen = ref(saved.scenariosOpen !== false);
   const preferredSubscriptionWidth = ref(clamp(saved.subscriptionWidth, 260, 220, 420));
   const viewportWidth = ref(window.innerWidth);
   const subscriptionMaxWidth = computed(() => Math.max(220, Math.min(420, viewportWidth.value - (sidebarOpen.value ? sidebarWidth.value : 58) - 400)));
   const subscriptionWidth = computed(() => Math.min(preferredSubscriptionWidth.value, subscriptionMaxWidth.value));
   const composerHeight = ref(clamp(saved.composerHeight, 220, 180, 500));
   const themePreference = ref(['light', 'dark', 'system'].includes(saved.theme) ? saved.theme : 'system');
-  watch([density, sidebarWidth, sidebarOpen, preferredSubscriptionWidth, composerHeight, themePreference], () => {
+  watch([density, sidebarWidth, sidebarOpen, scenariosOpen, preferredSubscriptionWidth, composerHeight, themePreference], () => {
     try {
       window.localStorage.setItem(key, JSON.stringify({ density: density.value, sidebarWidth: sidebarWidth.value,
-        sidebarOpen: sidebarOpen.value, subscriptionWidth: preferredSubscriptionWidth.value, composerHeight: composerHeight.value, theme: themePreference.value }));
+        sidebarOpen: sidebarOpen.value, scenariosOpen: scenariosOpen.value,
+        subscriptionWidth: preferredSubscriptionWidth.value, composerHeight: composerHeight.value, theme: themePreference.value }));
     } catch { /* The current window remains usable without storage. */ }
   });
   function resizeSidebar(event) {
@@ -63,7 +65,7 @@ export function useDesktopLayout(product) {
   }
   function toggleDensity() { density.value = density.value === 'compact' ? 'comfortable' : 'compact'; }
   onBeforeUnmount(() => { stopResize(); window.removeEventListener('resize', updateViewport); });
-  return { density, sidebarWidth, sidebarOpen, composerHeight, themePreference, resizeSidebar, resizeSidebarWithKeys,
+  return { density, sidebarWidth, sidebarOpen, scenariosOpen, composerHeight, themePreference, resizeSidebar, resizeSidebarWithKeys,
     subscriptionWidth, subscriptionMaxWidth, resizeSubscriptions, resizeSubscriptionsWithKeys, toggleDensity };
 }
 

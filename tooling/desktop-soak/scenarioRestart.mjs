@@ -23,11 +23,12 @@ async function installDesktopSoak() {
   const end=performance.now()+15000;
   const wait=async predicate=>{while(!predicate()){if(performance.now()>end)throw new Error('restart UI deadline');await delay(30);}};
   await wait(()=>document.querySelector('.mqtt-app'));
-  const tab=[...document.querySelectorAll('[role="tab"]')].find(el=>el.textContent.trim()==='场景测试');tab.click();
+  await wait(()=>document.querySelector('[data-action="open-scenarios"]'));
+  document.querySelector('[data-action="open-scenarios"]').click();
   await wait(()=>document.querySelector('[aria-label="场景历史报告"]')?.options.length===31);
   const result={reports:[...document.querySelector('[aria-label="场景历史报告"]').options].slice(1).map(o=>o.value),
     scenarios:document.querySelector('[aria-label="已保存场景"]').options.length-1,visibility:document.visibilityState,
-    heading:document.querySelector('.scenario-results h3')?.textContent,report:JSON.parse(document.querySelector('.scenario-results pre').textContent)};
+    heading:document.querySelector('.scenario-verdict h3')?.textContent,report:JSON.parse(document.querySelector('.scenario-results pre').textContent)};
   if(window.__TAURI_INTERNALS__)await window.__TAURI_INTERNALS__.invoke('desktop_soak_report',{id:'ready',result});
   return result;
 }

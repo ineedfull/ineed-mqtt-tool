@@ -26,7 +26,9 @@ async function installDesktopSoak(config) {
   window.addEventListener('unhandledrejection', e => state.errors.push(String(e.reason)));
   await wait(() => document.querySelector('.conn-item'));
   document.querySelector('.conn-item').click(); await click('连接'); await wait(() => button('断开'));
-  await click('场景测试'); await wait(() => document.querySelector('.scenario-panel'));
+  await wait(() => document.querySelector('[data-action="open-scenarios"]'));
+  document.querySelector('[data-action="open-scenarios"]').click();
+  await wait(() => document.querySelector('.scenario-panel[aria-busy="false"]')?.offsetWidth);
   const panel = document.querySelector('.scenario-panel');
   const library = async () => JSON.parse((await db.getAllSettings())['mqtt.scenarios.v1'] || '[]');
   const readReport = () => { try { return JSON.parse(panel.querySelector('.scenario-results pre')?.textContent || 'null'); } catch { return null; } };

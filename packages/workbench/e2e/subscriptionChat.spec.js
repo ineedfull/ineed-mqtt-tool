@@ -1,4 +1,3 @@
-/* global window */
 import { expect, test } from '@playwright/test';
 import { installPreviewAdapter } from './fixtures/previewAdapter.js';
 
@@ -156,13 +155,10 @@ async function assertColumns(page) {
   const boxes = await page.locator('.mqtt-app').evaluate(app => {
     const connection = app.querySelector('.left-panel').getBoundingClientRect();
     const subscription = app.querySelector('.subscription-panel').getBoundingClientRect();
-    const scenario = app.querySelector('.scenario-resource-panel');
+    const stack = app.querySelector('.resource-stack').getBoundingClientRect();
     const main = app.querySelector('.main-area');
     return { connectionRight: connection.right, subscriptionLeft: subscription.left,
-      subscriptionRight: subscription.right,
-      resourceRight: scenario && window.getComputedStyle(scenario).display !== 'none'
-        ? scenario.getBoundingClientRect().right
-        : subscription.right,
+      resourceRight: stack.right,
       mainLeft: main.getBoundingClientRect().left,
       fits: main.scrollWidth <= main.clientWidth && app.scrollWidth <= app.clientWidth };
   });

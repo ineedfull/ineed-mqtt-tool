@@ -111,7 +111,7 @@ try {
   }
   await writeFile(join(out,'sqlite.json'),JSON.stringify(sqlite,null,2));
   // A renderer restart exercises the production reload/load path against SQLite.
-  await page.reload();await page.getByRole('tab',{name:'场景测试',exact:true}).click();
+  await page.reload();await page.getByRole('button',{name:'打开消息场景',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('[aria-label="场景历史报告"]')?.options.length===31);
   const restart=await page.locator('.scenario-panel').evaluate(el=>({reports:[...el.querySelector('[aria-label="场景历史报告"]').options].slice(1).map(o=>o.value),scenarios:el.querySelector('[aria-label="已保存场景"]').options.length-1}));
   assert.deepEqual(restart.reports,final[0].reportIds);assert.equal(restart.scenarios,2);

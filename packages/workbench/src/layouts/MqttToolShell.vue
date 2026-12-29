@@ -16,12 +16,15 @@ import { PRODUCT_WEBSITE } from "../product.js";
 import "../styles/about.css";
 import {
   ArrowRightLeft,
+  ChevronDown,
+  ChevronRight,
   CircleHelp,
   Copy,
   FileClock,
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
+  PanelsTopLeft,
   Pencil,
   Plus,
   Settings,
@@ -121,6 +124,7 @@ const {
   density,
   sidebarWidth,
   sidebarOpen,
+  scenariosOpen,
   composerHeight: publishHeight,
   themePreference,
   resizeSidebar,
@@ -179,10 +183,14 @@ const settingsDirty = computed(
     draftTheme.value !== themePreference.value ||
     draftDensity.value !== density.value,
 );
+const realtimeTabs = [
+  { id: "messages", label: "消息" },
+  { id: "log", label: "日志" },
+];
 function moveWorkspaceTab(event, id) {
   if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
   event.preventDefault();
-  const tabs = ["messages", "log", "scenarios"];
+  const tabs = realtimeTabs.map((tab) => tab.id);
   const index = tabs.indexOf(id);
   activeTab.value =
     event.key === "Home"
@@ -357,6 +365,10 @@ const subscriptionLifecycle = createSubscriptionLifecycle({
   addLog,
 });
 const scenarioState = ref(0);
+// Realtime tabs keep their selection and drafts while the scene editor is open.
+const scenarioView = ref(false);
+const scenarioPanel = ref(null);
+const realtimeNav = ref(null);
 const scenarioSelectedId = ref("");
 const latestScenarioReport = ref(null);
 const scenarioRepository = createScenarioRepository({
@@ -411,15 +423,35 @@ const scenarioStatusLabels = {
 };
 function scenarioStatus(item) {
   const report = scenarioReports.value.find(
-    (report) => report.scenario?.id === item.id,
+    (report) =>
+      report.scenario?.id === item.id &&
+      report.connection?.id === activeConnId.value,
   );
   return report
     ? scenarioStatusLabels[report.status] || report.status
     : "未执行";
 }
-function openScenario(id = "") {
-  scenarioSelectedId.value = id;
-  activeTab.value = "scenarios";
+function openScenario(id) {
+  if (id) scenarioSelectedId.value = id;
+  scenarioView.value = true;
+  nextTick(() => scenarioPanel.value?.focusBack());
+}
+function newScenario() {
+  scenariosOpen.value = true;
+  scenarioPanel.value.createScenarioDraft();
+  openScenario();
+}
+async function returnToRealtime() {
+  scenarioView.value = false;
+  await nextTick();
+  realtimeNav.value?.querySelector('[aria-selected="true"]')?.focus();
+  if (activeTab.value === "messages") messageFollow.refresh();
+  else logFollow.refresh();
+}
+function selectConnection(id) {
+  activeConnId.value = id;
+  scenarioView.value = false;
+  activeTab.value = "messages";
 }
 function onScenarioSelection(id) {
   scenarioSelectedId.value = id;
@@ -851,6 +883,7 @@ async function openHistoryWindow(kind, connId) {
   });
 }
 function toggleSubscriptionFilter(sub) {
+  scenarioView.value = false;
   selectedSubFilterId.value =
     selectedSubFilterId.value === sub.id ? "" : sub.id;
   activeTab.value = "messages";
@@ -1703,6 +1736,7 @@ const connectionDrafts = new Map();
 watch(
   activeConnId,
   (id, previous) => {
+    scenarioView.value = false;
     lastPublishedMessage.value = null;
     publishHistoryOpen.value = false;
     void loadPublishHistory();
@@ -1933,14 +1967,12 @@ function processIncomingMessages(batch) {
       'large-font': settings.largeFont,
       'sidebar-collapsed': !sidebarOpen,
       'has-subscriptions': Boolean(activeConnId),
-      'has-scenarios': Boolean(activeConnId),
     }"
     :data-theme="theme"
     :data-density="density"
     :style="{
       '--resource-width': sidebarWidth + 'px',
       '--subscription-width': subscriptionWidth + 'px',
-      '--scenario-width': '268px',
     }"
     @keydown.esc="closeInspector"
   >
@@ -2024,19 +2056,13 @@ function processIncomingMessages(batch) {
               { 'conn-item--active': activeConnId === conn.id },
             ]"
             :title="connectionTitle(conn)"
-            @click.self="
-              activeConnId = conn.id;
-              activeTab = 'messages';
-            "
+            @click.self="selectConnection(conn.id)"
           >
             <button
               class="conn-item__select"
               :aria-label="'选择连接 ' + conn.name"
               :aria-pressed="activeConnId === conn.id"
-              @click="
-                activeConnId = conn.id;
-                activeTab = 'messages';
-              "
+              @click="selectConnection(conn.id)"
             >
               <span class="sr-only">{{ connectionTitle(conn) }}</span>
             </button>
@@ -2123,173 +2149,204 @@ function processIncomingMessages(batch) {
         @keydown="resizeSidebarWithKeys"
       />
 
-      <!-- Subscription sidebar -->
-      <aside
+      <div
         v-if="activeConnId"
-        class="sub-panel subscription-panel"
-        aria-label="当前连接的订阅"
+        class="resource-stack"
+        :class="{ 'resource-stack--collapsed': !scenariosOpen }"
       >
-        <div class="panel-header">
-          <span class="panel-header__title">当前连接的订阅</span>
-          <button
-            class="panel-header__action"
-            title="添加订阅"
-            :disabled="closing"
-            @click="
-              newSubTopic = '';
-              newSubQos = settings.defaultQos;
-              newSubFormat = 'json';
-              subscriptionMutationError = '';
-              showSubModal = true;
-            "
-          >
-            <Plus :size="16" aria-hidden="true" />
-          </button>
-        </div>
-        <div class="subscription-panel__connection" :title="activeConn.name">
-          {{ activeConn.name }}
-        </div>
-        <div class="sub-list">
-          <p v-if="connSubs.length === 0" class="subscription-panel__empty">
-            暂无订阅，点击上方按钮添加。
-          </p>
-          <div
-            v-for="sub in connSubs"
-            :key="sub.id"
-            :class="[
-              'sub-item',
-              'sub-item--' + (sub.status || 'inactive'),
-              { 'sub-item--selected': selectedSubFilterId === sub.id },
-            ]"
-            :style="subscriptionStyle(sub)"
-            @click="toggleSubscriptionFilter(sub)"
-          >
-            <span class="sub-item__color" aria-hidden="true" />
-            <div class="sub-item__main">
-              <button
-                class="sub-item__select"
-                :aria-label="'筛选订阅 ' + sub.topic"
-                :aria-pressed="selectedSubFilterId === sub.id"
-                @click.stop="toggleSubscriptionFilter(sub)"
-              >
-                <span class="sub-item__top">
-                  <span
-                    :class="[
-                      'sub-item__dot',
-                      'sub-item__dot--' + (sub.status || 'inactive'),
-                    ]"
-                    role="img"
-                    :aria-label="subscriptionStatusLabel(sub)"
-                    :title="subscriptionStatusLabel(sub)"
-                  />
-                  <span class="sub-item__topic" :title="sub.topic">{{
-                    sub.topic
-                  }}</span>
-                </span>
-              </button>
-              <div class="sub-item__meta">
-                <span class="sub-item__hints">
-                  <span class="sub-item__fmt">{{
-                    (sub.format || "json").toUpperCase()
-                  }}</span>
-                  <span class="sub-item__qos">QoS {{ sub.qos }}</span>
-                  <span
-                    v-if="sub.messageCount"
-                    class="sub-item__count"
-                    :title="sub.messageCount + ' 条消息'"
-                    >{{ sub.messageCount }} 条</span
-                  >
-                </span>
-                <span class="sub-item__actions">
-                  <button
-                    class="sub-item__action-btn"
-                    :disabled="closing"
-                    title="复制订阅主题"
-                    @click.stop="copyText(sub.topic, '订阅主题')"
-                  >
-                    <Copy :size="14" aria-hidden="true" />
-                  </button>
-                  <button
-                    class="sub-item__action-btn sub-item__more"
-                    :disabled="closing"
-                    title="更多订阅操作"
-                    :aria-label="'更多订阅操作 ' + sub.topic"
-                    aria-haspopup="menu"
-                    :aria-expanded="menuSubscription?.id === sub.id"
-                    :aria-controls="
-                      menuSubscription?.id === sub.id
-                        ? 'subscription-actions-menu'
-                        : undefined
-                    "
-                    @click.stop="toggleSubscriptionMenu(sub, $event)"
-                    @keydown.down.prevent="toggleSubscriptionMenu(sub, $event)"
-                  >
-                    <MoreHorizontal :size="16" aria-hidden="true" />
-                  </button>
-                </span>
+        <aside class="sub-panel subscription-panel" aria-label="当前连接的订阅">
+          <div class="panel-header">
+            <span class="panel-header__title">当前连接的订阅</span>
+            <button
+              class="panel-header__action"
+              title="添加订阅"
+              :disabled="closing"
+              @click="
+                newSubTopic = '';
+                newSubQos = settings.defaultQos;
+                newSubFormat = 'json';
+                subscriptionMutationError = '';
+                showSubModal = true;
+              "
+            >
+              <Plus :size="16" aria-hidden="true" />
+            </button>
+          </div>
+          <div class="subscription-panel__connection" :title="activeConn.name">
+            {{ activeConn.name }}
+          </div>
+          <div class="sub-list">
+            <p v-if="connSubs.length === 0" class="subscription-panel__empty">
+              暂无订阅，点击上方按钮添加。
+            </p>
+            <div
+              v-for="sub in connSubs"
+              :key="sub.id"
+              :class="[
+                'sub-item',
+                'sub-item--' + (sub.status || 'inactive'),
+                { 'sub-item--selected': selectedSubFilterId === sub.id },
+              ]"
+              :style="subscriptionStyle(sub)"
+              @click="toggleSubscriptionFilter(sub)"
+            >
+              <span class="sub-item__color" aria-hidden="true" />
+              <div class="sub-item__main">
+                <button
+                  class="sub-item__select"
+                  :aria-label="'筛选订阅 ' + sub.topic"
+                  :aria-pressed="selectedSubFilterId === sub.id"
+                  @click.stop="toggleSubscriptionFilter(sub)"
+                >
+                  <span class="sub-item__top">
+                    <span
+                      :class="[
+                        'sub-item__dot',
+                        'sub-item__dot--' + (sub.status || 'inactive'),
+                      ]"
+                      role="img"
+                      :aria-label="subscriptionStatusLabel(sub)"
+                      :title="subscriptionStatusLabel(sub)"
+                    />
+                    <span class="sub-item__topic" :title="sub.topic">{{
+                      sub.topic
+                    }}</span>
+                  </span>
+                </button>
+                <div class="sub-item__meta">
+                  <span class="sub-item__hints">
+                    <span class="sub-item__fmt">{{
+                      (sub.format || "json").toUpperCase()
+                    }}</span>
+                    <span class="sub-item__qos">QoS {{ sub.qos }}</span>
+                    <span
+                      v-if="sub.messageCount"
+                      class="sub-item__count"
+                      :title="sub.messageCount + ' 条消息'"
+                      >{{ sub.messageCount }} 条</span
+                    >
+                  </span>
+                  <span class="sub-item__actions">
+                    <button
+                      class="sub-item__action-btn"
+                      :disabled="closing"
+                      title="复制订阅主题"
+                      @click.stop="copyText(sub.topic, '订阅主题')"
+                    >
+                      <Copy :size="14" aria-hidden="true" />
+                    </button>
+                    <button
+                      class="sub-item__action-btn sub-item__more"
+                      :disabled="closing"
+                      title="更多订阅操作"
+                      :aria-label="'更多订阅操作 ' + sub.topic"
+                      aria-haspopup="menu"
+                      :aria-expanded="menuSubscription?.id === sub.id"
+                      :aria-controls="
+                        menuSubscription?.id === sub.id
+                          ? 'subscription-actions-menu'
+                          : undefined
+                      "
+                      @click.stop="toggleSubscriptionMenu(sub, $event)"
+                      @keydown.down.prevent="
+                        toggleSubscriptionMenu(sub, $event)
+                      "
+                    >
+                      <MoreHorizontal :size="16" aria-hidden="true" />
+                    </button>
+                  </span>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      </aside>
+        </aside>
 
-      <!-- Scenario resource panel -->
-      <aside
-        v-if="activeConnId"
-        class="sub-panel scenario-resource-panel"
-        aria-label="消息场景"
-      >
-        <div class="panel-header">
-          <span class="panel-header__title">消息场景</span>
-          <button
-            class="panel-header__action"
-            type="button"
-            title="新建消息场景"
-            aria-label="新建消息场景"
-            :disabled="closing"
-            @click="openScenario('')"
-          >
-            <Plus :size="16" aria-hidden="true" />
-          </button>
-        </div>
-        <div class="scenario-resource__connection" :title="activeConn.name">
-          {{ activeConn.name }}
-        </div>
-        <div class="scenario-resource-list">
-          <p v-if="scenarioItems.length === 0" class="scenario-resource__empty">
-            暂无场景，点击上方按钮新建。
-          </p>
-          <button
-            v-for="item in scenarioItems"
-            :key="item.id"
-            type="button"
-            :class="[
-              'scenario-resource-item',
-              {
-                'scenario-resource-item--selected':
-                  scenarioSelectedId === item.id,
-              },
-            ]"
-            :aria-pressed="scenarioSelectedId === item.id"
-            @click="openScenario(item.id)"
-          >
-            <span class="scenario-resource-item__name" :title="item.name">{{
-              item.name
-            }}</span>
-            <span
-              class="scenario-resource-item__topics"
-              :title="item.publishTopic + ' → ' + item.responseTopic"
-              >{{ item.publishTopic }} → {{ item.responseTopic }}</span
+        <aside class="sub-panel scenario-resource-panel" aria-label="消息场景">
+          <div class="panel-header">
+            <button
+              class="panel-header__title scenario-toggle"
+              type="button"
+              :aria-expanded="scenariosOpen"
+              aria-controls="scenario-resource-list"
+              :aria-label="scenariosOpen ? '收起消息场景' : '展开消息场景'"
+              :title="scenariosOpen ? '收起消息场景' : '展开消息场景'"
+              @click="scenariosOpen = !scenariosOpen"
             >
-            <span class="scenario-resource-item__meta"
-              ><strong
-                >{{ (item.requestFormat || "json").toUpperCase() }} →
-                {{ (item.responseFormat || "json").toUpperCase() }}</strong
-              ><span>{{ scenarioStatus(item) }}</span></span
+              <ChevronDown v-if="scenariosOpen" :size="16" aria-hidden="true" />
+              <ChevronRight v-else :size="16" aria-hidden="true" />
+              消息场景
+            </button>
+            <button
+              class="panel-header__action"
+              type="button"
+              data-action="open-scenarios"
+              title="打开消息场景"
+              aria-label="打开消息场景"
+              :aria-pressed="scenarioView"
+              @click="openScenario()"
             >
-          </button>
-        </div>
-      </aside>
+              <PanelsTopLeft :size="16" aria-hidden="true" />
+            </button>
+            <button
+              class="panel-header__action"
+              type="button"
+              title="新建消息场景"
+              aria-label="新建消息场景"
+              :disabled="
+                closing ||
+                !scenarioPanel ||
+                scenarioPanel.loading ||
+                scenarioPanel.saving
+              "
+              @click="newScenario"
+            >
+              <Plus :size="16" aria-hidden="true" />
+            </button>
+          </div>
+          <div
+            v-show="scenariosOpen"
+            id="scenario-resource-list"
+            class="scenario-resource-list"
+          >
+            <p
+              v-if="scenarioItems.length === 0"
+              class="scenario-resource__empty"
+            >
+              暂无场景，点击「＋」新建。
+            </p>
+            <button
+              v-for="item in scenarioItems"
+              :key="item.id"
+              type="button"
+              :class="[
+                'scenario-resource-item',
+                {
+                  'scenario-resource-item--selected':
+                    scenarioSelectedId === item.id,
+                },
+              ]"
+              :aria-pressed="scenarioSelectedId === item.id"
+              :disabled="closing || scenarioPanel?.saving"
+              @click="openScenario(item.id)"
+            >
+              <span class="scenario-resource-item__name" :title="item.name">{{
+                item.name
+              }}</span>
+              <span
+                class="scenario-resource-item__topics"
+                :title="item.publishTopic + ' → ' + item.responseTopic"
+                >{{ item.publishTopic }} → {{ item.responseTopic }}</span
+              >
+              <span class="scenario-resource-item__meta"
+                ><strong
+                  >{{ (item.requestFormat || "json").toUpperCase() }} →
+                  {{ (item.responseFormat || "json").toUpperCase() }}</strong
+                ><span>{{ scenarioStatus(item) }}</span></span
+              >
+            </button>
+          </div>
+        </aside>
+      </div>
 
       <div
         v-if="activeConnId"
@@ -2425,14 +2482,15 @@ function processIncomingMessages(batch) {
               >
             </div>
           </header>
-          <nav class="workspace-tabs" aria-label="调试工作区">
+          <nav
+            v-show="!scenarioView"
+            ref="realtimeNav"
+            class="workspace-tabs"
+            aria-label="调试工作区"
+          >
             <div role="tablist" aria-label="实时视图">
               <button
-                v-for="tab in [
-                  { id: 'messages', label: '消息' },
-                  { id: 'log', label: '日志' },
-                  { id: 'scenarios', label: '场景测试' },
-                ]"
+                v-for="tab in realtimeTabs"
                 :key="tab.id"
                 role="tab"
                 :aria-selected="activeTab === tab.id"
@@ -2443,10 +2501,7 @@ function processIncomingMessages(batch) {
                 {{ tab.label }}
               </button>
             </div>
-            <div
-              v-if="activeTab !== 'scenarios'"
-              class="workspace-tabs__actions"
-            >
+            <div class="workspace-tabs__actions">
               <button
                 @click="toggleDensity"
                 :aria-pressed="density === 'compact'"
@@ -2480,9 +2535,11 @@ function processIncomingMessages(batch) {
             {{ actionError }}
           </div>
 
-          <!-- ===== Tab: Messages ===== -->
           <ScenarioPanel
-            v-show="activeTab === 'scenarios'"
+            ref="scenarioPanel"
+            v-show="scenarioView"
+            :return-label="activeTab === 'log' ? '返回日志' : '返回消息'"
+            @back="returnToRealtime"
             :repository="scenarioRepository"
             :runner="scenarioRunner"
             :connection="activeConn"
@@ -2496,7 +2553,10 @@ function processIncomingMessages(batch) {
             @library-change="onScenarioLibraryChange"
           />
           <template v-if="activeTab === 'messages'">
-            <div style="display: flex; flex: 1; min-height: 0">
+            <div
+              v-show="!scenarioView"
+              style="display: flex; flex: 1; min-height: 0"
+            >
               <!-- Message area -->
               <div
                 style="
@@ -2661,7 +2721,11 @@ function processIncomingMessages(batch) {
           </template>
 
           <!-- ===== Tab: Log ===== -->
-          <div v-if="activeTab === 'log'" class="log-view">
+          <div
+            v-if="activeTab === 'log'"
+            v-show="!scenarioView"
+            class="log-view"
+          >
             <div class="msg-toolbar">
               <input
                 v-model="logFilter"
@@ -2730,7 +2794,7 @@ function processIncomingMessages(batch) {
 
           <!-- ===== Resize Handle ===== -->
           <div
-            v-if="activeTab === 'messages' || activeTab === 'log'"
+            v-show="!scenarioView"
             class="resize-handle"
             role="separator"
             tabindex="0"
@@ -2750,9 +2814,9 @@ function processIncomingMessages(batch) {
             <span />
           </div>
 
-          <!-- ===== Publish Bar (always visible) ===== -->
+          <!-- ===== Realtime publish bar ===== -->
           <div
-            v-if="activeTab === 'messages' || activeTab === 'log'"
+            v-show="!scenarioView"
             class="publish-bar"
             :style="{ height: publishHeight + 'px' }"
           >
